@@ -1348,6 +1348,132 @@ function StatCard({ label, value, icon, small, accent }) {
   );
 }
 
+// ---------- Avis clients (formulaire gabonnettoyage.net/avis/) ----------
+const REVIEW_STATUS = {
+  a_rappeler: { label: "À rappeler", color: "#C0392B" },
+  cloture: { label: "Clôturé", color: "#4A9B8E" },
+};
+
+function Stars({ value }) {
+  return (
+    <span aria-label={`${value} sur 5`} style={{ color: "#E0A526", letterSpacing: 1, fontSize: 15 }}>
+      {"★".repeat(value || 0)}
+      <span style={{ color: "#E4E0D8" }}>{"★".repeat(5 - (value || 0))}</span>
+    </span>
+  );
+}
+
+function ReviewsPanel() {
+  const [reviews, setReviews] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [onlyToCall, setOnlyToCall] = useState(false);
+
+  useEffect(() => {
+    supabase
+      .from("client_reviews")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .then(({ data, error: err }) => {
+        if (err) setError("Impossible de charger les avis.");
+        else setReviews(data || []);
+        setLoading(false);
+      });
+  }, []);
+
+  const setStatus = async (r, status) => {
+    const { error: err } = await supabase.from("client_reviews").update({ follow_up_status: status }).eq("id", r.id);
+    if (err) return window.alert("La mise à jour a échoué. Réessayez.");
+    setReviews(reviews.map((x) => (x.id === r.id ? { ...x, follow_up_status: status } : x)));
+  };
+
+  const remove = async (r) => {
+    if (!window.confirm(`Supprimer définitivement l'avis de ${r.client_name || "ce client"} ?\n\nCette action ne peut pas être annulée.`)) return;
+    const { error: err } = await supabase.from("client_reviews").delete().eq("id", r.id);
+    if (err) return window.alert("La suppression a échoué. Réessayez.");
+    setReviews(reviews.filter((x) => x.id !== r.id));
+  };
+
+  if (loading) return <div style={{ textAlign: "center", color: "#8A8579", padding: 60 }}>Chargement…</div>;
+  if (error) return <div style={{ ...styles.card, color: "#C0392B" }}>{error}</div>;
+
+  const toCall = reviews.filter((r) => r.follow_up_status === "a_rappeler").length;
+  const rated = reviews.filter((r) => r.rating);
+  const avg = rated.length ? (rated.reduce((s, r) => s + r.rating, 0) / rated.length).toFixed(1) : "–";
+  const shown = onlyToCall ? reviews.filter((r) => r.follow_up_status === "a_rappeler") : reviews;
+
+  return (
+    <div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+        {[
+          [reviews.length, "Avis"],
+          [avg, "Note moyenne"],
+          [toCall, "À rappeler"],
+        ].map(([v, l]) => (
+          <div key={l} style={{ ...styles.statCard, background: "#fff" }}>
+            <span style={{ fontSize: 20, fontWeight: 700, color: l === "À rappeler" && toCall ? "#C0392B" : "#0F3D3E" }}>{v}</span>
+            <span style={{ fontSize: 11.5, color: "#8A8579", marginTop: 2 }}>{l}</span>
+          </div>
+        ))}
+      </div>
+
+      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: "#0F3D3E", marginBottom: 14 }}>
+        <input type="checkbox" checked={onlyToCall} onChange={(e) => setOnlyToCall(e.target.checked)} />
+        Afficher seulement les clients à rappeler
+      </label>
+
+      {shown.length === 0 ? (
+        <div style={{ ...styles.emptyState, color: "#8A8579", fontSize: 14 }}>Aucun avis pour le moment.</div>
+      ) : (
+        shown.map((r) => {
+          const st = REVIEW_STATUS[r.follow_up_status] || { label: r.follow_up_status || "—", color: "#8A8579" };
+          return (
+            <div key={r.id} style={{ ...styles.card, padding: 18, marginBottom: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "flex-start" }}>
+                <div>
+                  <div style={{ fontWeight: 700, color: "#0F3D3E", fontSize: 15 }}>{r.client_name || "Sans nom"}</div>
+                  <div style={{ fontSize: 12.5, color: "#8A8579", marginTop: 2 }}>
+                    {[r.zone, r.service_type, new Date(r.created_at).toLocaleDateString("fr-FR")].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <span style={{ background: st.color + "1a", color: st.color, padding: "4px 10px", borderRadius: 20, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>
+                  {st.label}
+                </span>
+              </div>
+              <div style={{ marginTop: 8, display: "flex", gap: 12, alignItems: "center", fontSize: 13 }}>
+                <Stars value={r.rating} />
+                {r.would_recommend != null && (
+                  <span style={{ color: "#8A8579" }}>{r.would_recommend ? "Recommande GN&M" : "Ne recommande pas"}</span>
+                )}
+              </div>
+              {r.comment && <p style={{ margin: "10px 0 0", fontSize: 14, color: "#2B2D2D", lineHeight: 1.45 }}>« {r.comment} »</p>}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+                {r.phone && (
+                  <a href={`tel:${r.phone.replace(/\s+/g, "")}`} style={{ ...styles.ghostButton, marginTop: 0, textDecoration: "none" }}>
+                    Appeler {r.phone}
+                  </a>
+                )}
+                {r.follow_up_status === "a_rappeler" ? (
+                  <button type="button" onClick={() => setStatus(r, "cloture")} style={{ ...styles.ghostButton, marginTop: 0 }}>
+                    <Check size={13} /> Marquer comme rappelé
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setStatus(r, "a_rappeler")} style={{ ...styles.ghostButton, marginTop: 0 }}>
+                    Remettre « à rappeler »
+                  </button>
+                )}
+                <button type="button" onClick={() => remove(r)} style={{ ...styles.ghostButton, marginTop: 0, color: "#C0392B", borderColor: "#C0392B55" }}>
+                  <Trash2 size={13} /> Supprimer
+                </button>
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 // ---------- Main App ----------
 // Notification push gratuite (via ntfy.sh) — Jacob installe l'app "ntfy" (iOS/Android)
 // et s'abonne à ce topic exact pour être alerté en temps réel à chaque nouvelle demande.
@@ -1379,6 +1505,7 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [authChecked, setAuthChecked] = useState(!isGerant);
   const [loading, setLoading] = useState(false);
+  const [tab, setTab] = useState("devis");
 
   useEffect(() => {
     if (!isGerant) return;
@@ -1459,7 +1586,35 @@ export default function App() {
         ) : !authChecked || loading ? (
           <div style={{ textAlign: "center", color: "#8A8579", padding: 60 }}>Chargement…</div>
         ) : session ? (
-          <ManagerDashboard quotes={quotes} setQuotes={setQuotes} />
+          <>
+            <div style={{ display: "flex", gap: 6, marginBottom: 16, background: "#0F3D3E0d", padding: 4, borderRadius: 12 }}>
+              {[
+                ["devis", "Devis & factures"],
+                ["avis", "Avis clients"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  style={{
+                    flex: 1,
+                    padding: "9px 10px",
+                    borderRadius: 9,
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    background: tab === id ? "#fff" : "transparent",
+                    color: "#0F3D3E",
+                    boxShadow: tab === id ? "0 1px 3px rgba(15,61,62,0.12)" : "none",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {tab === "devis" ? <ManagerDashboard quotes={quotes} setQuotes={setQuotes} /> : <ReviewsPanel />}
+          </>
         ) : (
           <LoginGate />
         )}
