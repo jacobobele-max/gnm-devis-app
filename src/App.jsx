@@ -1296,7 +1296,8 @@ async function notifyNewRequest(quote) {
 }
 
 export default function App() {
-  const isGerant = window.location.pathname.replace(/\/+$/, "") === "/gerant";
+  // Fonctionne à la racine (/gerant) comme dans un sous-dossier (/devis/gerant).
+  const isGerant = window.location.pathname.replace(/\/+$/, "").endsWith("/gerant");
   const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(isGerant);
   const [managerAuthed, setManagerAuthed] = useState(false);
