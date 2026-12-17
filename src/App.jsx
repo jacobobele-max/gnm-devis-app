@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { Sparkles, Plus, Check, Clock, FileText, Send, Wallet, X, ChevronRight, ChevronLeft, Building2, User, Calendar, Home, Search, LogOut } from "lucide-react";
+import { Sparkles, Plus, Check, Clock, FileText, Send, Wallet, X, ChevronRight, ChevronLeft, Building2, User, Calendar, Home, Search, LogOut, Trash2 } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
 // ---------- Constants ----------
@@ -202,6 +202,15 @@ async function insertQuote(quote) {
   const { error } = await supabase.from("quotes").insert(toRow(quote));
   if (error) {
     console.error("Erreur d'envoi", error);
+    throw error;
+  }
+}
+
+// Suppression définitive d'une demande (compte gérant uniquement).
+async function deleteQuote(id) {
+  const { error } = await supabase.from("quotes").delete().eq("id", id);
+  if (error) {
+    console.error("Erreur de suppression", error);
     throw error;
   }
 }
@@ -629,6 +638,20 @@ function ManagerDashboard({ quotes, setQuotes }) {
     if (selected?.id === id) setSelected({ ...selected, estimate });
   };
 
+  const removeQuote = async (quote) => {
+    const ok = window.confirm(
+      `Supprimer définitivement la demande de ${quote.name || "ce client"} ?\n\nCette action ne peut pas être annulée.`
+    );
+    if (!ok) return;
+    try {
+      await deleteQuote(quote.id);
+      setQuotes(quotes.filter((q) => q.id !== quote.id));
+      setSelected(null);
+    } catch {
+      window.alert("La suppression a échoué. Vérifiez la connexion et réessayez.");
+    }
+  };
+
   const updateDiscount = async (id, discount) => {
     const updated = quotes.map((q) => (q.id === id ? { ...q, discount } : q));
     setQuotes(updated);
@@ -987,6 +1010,28 @@ function ManagerDashboard({ quotes, setQuotes }) {
         {showInvoice && (
           <InvoiceOverlay quote={selected} onClose={() => setShowInvoice(false)} />
         )}
+        <button
+          type="button"
+          onClick={() => removeQuote(selected)}
+          style={{
+            marginTop: 24,
+            width: "100%",
+            padding: "10px 14px",
+            borderRadius: 10,
+            border: "1px solid #C0392B55",
+            background: "transparent",
+            color: "#C0392B",
+            fontSize: 13.5,
+            fontWeight: 600,
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+          }}
+        >
+          <Trash2 size={15} /> Supprimer cette demande
+        </button>
       </div>
     );
   }
@@ -1315,7 +1360,9 @@ async function notifyNewRequest(quote) {
       body: JSON.stringify({
         topic: NTFY_TOPIC,
         title: "Nouvelle demande GN&M",
-        message: `${quote.name} (${quote.phone}) — ${quote.service?.label || "Prestation"}${quote.address ? " — " + quote.address : ""}`,
+        // Aucune donnée personnelle : le canal ntfy est lisible par quiconque connaît son nom.
+        message: `${quote.service?.label || "Prestation"} — voir l'espace gérant`,
+        click: "https://gabonnettoyage.net/devis/gerant",
         priority: 4,
         tags: ["sparkles"],
       }),
