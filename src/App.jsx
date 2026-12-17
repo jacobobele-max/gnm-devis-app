@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { Sparkles, Plus, Check, Clock, FileText, Send, Wallet, X, ChevronRight, ChevronLeft, Building2, User, Calendar, Home, Search } from "lucide-react";
+import { Sparkles, Plus, Check, Clock, FileText, Send, Wallet, X, ChevronRight, ChevronLeft, Building2, User, Calendar, Home, Search, LogOut } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
 // ---------- Constants ----------
@@ -114,8 +114,9 @@ const PARTICULIER_SERVICES = [
   },
 ];
 
-// Code d'accès à l'espace Gérant — à modifier selon vos besoins
-const MANAGER_PIN = "2027";
+// L'espace Gérant se connecte avec un compte Supabase (e-mail + mot de passe).
+// La base n'accepte la lecture et la modification des devis que pour ce compte :
+// voir supabase/securite-gerant.sql.
 
 const STORAGE_KEY = "quotes-and-invoices";
 
@@ -178,8 +179,8 @@ async function loadQuotes() {
   }));
 }
 
-async function saveQuotes(quotes) {
-  const rows = quotes.map((q) => ({
+function toRow(q) {
+  return {
     id: q.id,
     name: q.name,
     phone: q.phone,
@@ -192,7 +193,22 @@ async function saveQuotes(quotes) {
     discount: q.discount || 0,
     service: q.service,
     created_at: q.createdAt,
-  }));
+  };
+}
+
+// Demande envoyée par un client : simple ajout, sans relire la base
+// (un visiteur n'a pas le droit de lire les demandes des autres).
+async function insertQuote(quote) {
+  const { error } = await supabase.from("quotes").insert(toRow(quote));
+  if (error) {
+    console.error("Erreur d'envoi", error);
+    throw error;
+  }
+}
+
+// Enregistrement depuis l'espace Gérant (compte connecté uniquement).
+async function saveQuotes(quotes) {
+  const rows = quotes.map(toRow);
   const { error } = await supabase.from("quotes").upsert(rows, { onConflict: "id" });
   if (error) {
     console.error("Erreur de sauvegarde", error);
@@ -275,14 +291,18 @@ function ClientRequestForm({ onSubmit }) {
     setServiceMenuOpen(false);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!form.name || !form.phone || !form.address || !form.date) {
       setError("Merci de remplir tous les champs pour recevoir votre devis.");
       return;
     }
     setError("");
-    onSubmit({ ...form, estimate, service });
-    setSubmitted(true);
+    try {
+      await onSubmit({ ...form, estimate, service });
+      setSubmitted(true);
+    } catch {
+      setError("L'envoi n'a pas abouti. Réessayez, ou écrivez-nous sur WhatsApp au 062 42 77 78.");
+    }
   };
 
   if (submitted) {
@@ -519,23 +539,27 @@ function FieldRow({ icon, label, children, style }) {
   );
 }
 
-// ---------- Manager PIN Gate ----------
-function PinGate({ onSuccess }) {
-  const [pin, setPin] = useState("");
+// ---------- Connexion Gérant ----------
+function LoginGate() {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const checkPin = () => {
-    if (pin === MANAGER_PIN) {
-      setError("");
-      onSuccess();
-    } else {
-      setError("Code incorrect.");
-      setPin("");
+  const login = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (err) {
+      setError("E-mail ou mot de passe incorrect.");
+      setPassword("");
     }
   };
 
   return (
-    <div style={{ ...styles.card, textAlign: "center" }}>
+    <form onSubmit={login} style={{ ...styles.card, textAlign: "center" }}>
       <div style={{ ...styles.iconCircle, background: "#0F3D3E14", margin: "0 auto" }}>
         <Wallet size={26} color="#0F3D3E" />
       </div>
@@ -543,26 +567,32 @@ function PinGate({ onSuccess }) {
         Espace Gérant
       </h2>
       <p style={{ color: "#8A8579", fontSize: 14, marginBottom: 20 }}>
-        Saisissez le code d'accès pour continuer.
+        Connectez-vous pour accéder aux demandes.
       </p>
       <input
-        type="password"
-        inputMode="numeric"
+        type="email"
+        autoComplete="username"
         autoFocus
-        style={{ ...styles.input, textAlign: "center", letterSpacing: 4, fontSize: 18 }}
-        value={pin}
-        onChange={(e) => setPin(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") checkPin();
-        }}
-        placeholder="••••"
-        maxLength={8}
+        required
+        style={{ ...styles.input, marginBottom: 10 }}
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="Adresse e-mail"
+      />
+      <input
+        type="password"
+        autoComplete="current-password"
+        required
+        style={styles.input}
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        placeholder="Mot de passe"
       />
       {error && <p style={{ color: "#C0392B", fontSize: 13, marginTop: 10 }}>{error}</p>}
-      <button type="button" onClick={checkPin} style={styles.primaryButton}>
-        Accéder au tableau de bord <ChevronRight size={16} />
+      <button type="submit" disabled={busy} style={styles.primaryButton}>
+        {busy ? "Connexion…" : "Se connecter"} <ChevronRight size={16} />
       </button>
-    </div>
+    </form>
   );
 }
 
@@ -1299,16 +1329,34 @@ export default function App() {
   // Fonctionne à la racine (/gerant) comme dans un sous-dossier (/devis/gerant).
   const isGerant = window.location.pathname.replace(/\/+$/, "").endsWith("/gerant");
   const [quotes, setQuotes] = useState([]);
-  const [loading, setLoading] = useState(isGerant);
-  const [managerAuthed, setManagerAuthed] = useState(false);
+  const [session, setSession] = useState(null);
+  const [authChecked, setAuthChecked] = useState(!isGerant);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!isGerant) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthChecked(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, [isGerant]);
+
+  const userId = session?.user?.id;
+  useEffect(() => {
+    if (!isGerant || !userId) return;
+    setLoading(true);
     loadQuotes().then((q) => {
       setQuotes(q);
       setLoading(false);
     });
-  }, [isGerant]);
+  }, [isGerant, userId]);
+
+  const logout = async () => {
+    await supabase.auth.signOut();
+    setQuotes([]);
+  };
 
   const addQuote = useCallback(
     async (data) => {
@@ -1318,12 +1366,10 @@ export default function App() {
         createdAt: new Date().toISOString(),
         ...data,
       };
-      const updated = [...quotes, newQuote];
-      setQuotes(updated);
-      await saveQuotes(updated);
+      await insertQuote(newQuote);
       notifyNewRequest(newQuote);
     },
-    [quotes]
+    []
   );
 
   return (
@@ -1349,17 +1395,26 @@ export default function App() {
             </div>
           </div>
         </div>
+        {isGerant && session && (
+          <button
+            type="button"
+            onClick={logout}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px solid #E4E0D8", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, color: "#0F3D3E", cursor: "pointer" }}
+          >
+            <LogOut size={14} /> Déconnexion
+          </button>
+        )}
       </header>
 
       <main style={styles.main}>
         {!isGerant ? (
           <ClientRequestForm onSubmit={addQuote} />
-        ) : loading ? (
+        ) : !authChecked || loading ? (
           <div style={{ textAlign: "center", color: "#8A8579", padding: 60 }}>Chargement…</div>
-        ) : managerAuthed ? (
+        ) : session ? (
           <ManagerDashboard quotes={quotes} setQuotes={setQuotes} />
         ) : (
-          <PinGate onSuccess={() => setManagerAuthed(true)} />
+          <LoginGate />
         )}
       </main>
     </div>
